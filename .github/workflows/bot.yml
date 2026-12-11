@@ -1,0 +1,91 @@
+name: telegram-local-llm-bot
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 */6 * * *"   # يعيد التشغيل كل 6 ساعات
+
+concurrency:
+  group: tg-bot
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      MODEL_REPO: abliterant/Qwen3.5-9B-RANA-abliterated-GGUF
+      MODEL_QUANT: Q4_K_M
+      LLAMA_CACHE: ${{ github.workspace }}/.model-cache
+    steps:
+      - uses: actions/checkout@v4
+
+      # ---- بناء llama.cpp (يُخزَّن في الكاش) ----
+      - name: Restore llama.cpp build
+        id: llama-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: llama.cpp/build/bin
+          key: llama-bin-avx2-v1
+
+      - name: Build llama.cpp
+        if: steps.llama-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 https://github.com/ggml-org/llama.cpp
+          cd llama.cpp
+          cmake -B build -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON \
+                -DLLAMA_CURL=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target llama-server -j 4
+
+      - name: Save llama.cpp build
+        if: steps.llama-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: llama.cpp/build/bin
+          key: llama-bin-avx2-v1
+
+      # ---- النموذج (يُحمَّل مرة واحدة ثم يُخزَّن) ----
+      - name: Restore model
+        id: model-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .model-cache
+          key: model-${{ env.MODEL_REPO }}-${{ env.MODEL_QUANT }}
+
+      - name: Start llama-server
+        run: |
+          sudo apt-get install -y libcurl4-openssl-dev >/dev/null 2>&1 || true
+          nohup ./llama.cpp/build/bin/llama-server \
+            -hf "$MODEL_REPO:$MODEL_QUANT" \
+            --host 127.0.0.1 --port 8080 \
+            -c 32768 -t 4 --jinja \
+            --chat-template-kwargs '{"enable_thinking":false}' \
+            --alias qwen > llama.log 2>&1 &
+          for i in $(seq 1 120); do
+            if curl -sf http://127.0.0.1:8080/health >/dev/null; then echo "server ready"; exit 0; fi
+            sleep 5
+          done
+          echo "server failed to start"; tail -n 50 llama.log; exit 1
+
+      - name: Save model cache
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .model-cache
+          key: model-${{ env.MODEL_REPO }}-${{ env.MODEL_QUANT }}
+
+      # ---- OpenCode ----
+      - name: Install OpenCode
+        run: |
+          curl -fsSL https://opencode.ai/install | bash
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          mkdir -p "$HOME/.config/opencode"
+          cp opencode.json "$HOME/.config/opencode/opencode.json"
+
+      # ---- البوت ----
+      - name: Run Telegram bot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BOT_MAX_MINUTES: "340"
+        run: python3 bot.py
