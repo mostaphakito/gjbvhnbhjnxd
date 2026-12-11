@@ -5,6 +5,9 @@ on:
   schedule:
     - cron: "0 */6 * * *"   # يعيد التشغيل كل 6 ساعات
 
+permissions:
+  contents: write
+
 concurrency:
   group: tg-bot
   cancel-in-progress: false
@@ -19,6 +22,13 @@ jobs:
       LLAMA_CACHE: ${{ github.workspace }}/.model-cache
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       # ---- بناء llama.cpp (يُخزَّن في الكاش) ----
       - name: Restore llama.cpp build
@@ -88,4 +98,9 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           BOT_MAX_MINUTES: "340"
+          PYTHONUNBUFFERED: "1"
         run: python3 bot.py
+
+      - name: llama-server log (tail)
+        if: always()
+        run: tail -n 60 llama.log || true
