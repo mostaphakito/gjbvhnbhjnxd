@@ -3,7 +3,7 @@ name: telegram-local-llm-bot
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 */6 * * *"   # يعيد التشغيل كل 6 ساعات
+    - cron: "0 */6 * * *"
 
 permissions:
   contents: write
@@ -17,8 +17,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
-      MODEL_REPO: abliterant/Qwen3.5-9B-RANA-abliterated-GGUF
-      MODEL_QUANT: Q4_K_M
+      MAIN_REPO: bartowski/Qwen2.5-Coder-7B-Instruct-abliterated-GGUF
+      MAIN_QUANT: Q4_K_M
+      VISION_REPO: ggml-org/Qwen2.5-VL-3B-Instruct-GGUF
       LLAMA_CACHE: ${{ github.workspace }}/.model-cache
     steps:
       - uses: actions/checkout@v4
@@ -30,7 +31,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      # ---- بناء llama.cpp (يُخزَّن في الكاش) ----
+      # ---- llama.cpp ----
       - name: Restore llama.cpp build
         id: llama-cache
         uses: actions/cache/restore@v4
@@ -54,35 +55,40 @@ jobs:
           path: llama.cpp/build/bin
           key: llama-bin-avx2-v1
 
-      # ---- النموذج (يُحمَّل مرة واحدة ثم يُخزَّن) ----
-      - name: Restore model
+      # ---- النموذجان (كاش واحد ~8 جيجا) ----
+      - name: Restore models
         id: model-cache
         uses: actions/cache/restore@v4
         with:
           path: .model-cache
-          key: model-${{ env.MODEL_REPO }}-${{ env.MODEL_QUANT }}
+          key: models-coder7b-q4-vl3b-v1
 
-      - name: Start llama-server
+      - name: Start llama servers
         run: |
           sudo apt-get install -y libcurl4-openssl-dev >/dev/null 2>&1 || true
           nohup ./llama.cpp/build/bin/llama-server \
-            -hf "$MODEL_REPO:$MODEL_QUANT" \
+            -hf "$MAIN_REPO:$MAIN_QUANT" \
             --host 127.0.0.1 --port 8080 \
-            -c 32768 -t 4 --jinja \
-            --chat-template-kwargs '{"enable_thinking":false}' \
-            --alias qwen > llama.log 2>&1 &
-          for i in $(seq 1 120); do
-            if curl -sf http://127.0.0.1:8080/health >/dev/null; then echo "server ready"; exit 0; fi
+            -c 32768 -t 4 -np 1 --jinja --alias qwen > llama.log 2>&1 &
+          nohup ./llama.cpp/build/bin/llama-server \
+            -hf "$VISION_REPO" \
+            --host 127.0.0.1 --port 8081 \
+            -c 4096 -t 4 -np 1 --alias vision > vision.log 2>&1 &
+          for i in $(seq 1 300); do
+            if curl -sf http://127.0.0.1:8080/health >/dev/null && \
+               curl -sf http://127.0.0.1:8081/health >/dev/null; then
+              echo "both servers ready"; exit 0
+            fi
             sleep 5
           done
-          echo "server failed to start"; tail -n 50 llama.log; exit 1
+          echo "servers failed to start"; tail -n 40 llama.log; tail -n 40 vision.log; exit 1
 
-      - name: Save model cache
+      - name: Save models cache
         if: steps.model-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .model-cache
-          key: model-${{ env.MODEL_REPO }}-${{ env.MODEL_QUANT }}
+          key: models-coder7b-q4-vl3b-v1
 
       # ---- OpenCode ----
       - name: Install OpenCode
@@ -98,9 +104,12 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           BOT_MAX_MINUTES: "340"
+          AGENT_TIMEOUT_MIN: "20"
           PYTHONUNBUFFERED: "1"
         run: python3 bot.py
 
-      - name: llama-server log (tail)
+      - name: Server logs (tail)
         if: always()
-        run: tail -n 60 llama.log || true
+        run: |
+          tail -n 40 llama.log || true
+          tail -n 40 vision.log || true
