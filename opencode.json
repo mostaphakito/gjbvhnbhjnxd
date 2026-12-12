@@ -6,7 +6,10 @@
       "name": "llama.cpp local",
       "options": { "baseURL": "http://127.0.0.1:8080/v1" },
       "models": {
-        "qwen": { "name": "Qwen3.5 9B local" }
+        "qwen": {
+          "name": "Qwen2.5-Coder 7B abliterated",
+          "limit": { "context": 32768, "output": 4096 }
+        }
       }
     }
   },
