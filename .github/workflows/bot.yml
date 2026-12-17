@@ -3,7 +3,7 @@ name: telegram-local-llm-bot
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 */6 * * *"
+    - cron: "6 */6 * * *"
 
 permissions:
   contents: write
